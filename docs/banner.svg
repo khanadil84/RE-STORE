@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-label="RE:STORE — Recover. Rebuild. Restore. Autonomous Household Recovery Intelligence">
+  <defs>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#303236" stroke-width="1"/>
+    </pattern>
+    <linearGradient id="rail" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FF8A32"/>
+      <stop offset="1" stop-color="#45474B"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="360" rx="12" fill="#202124"/>
+  <rect width="1200" height="360" rx="12" fill="url(#grid)" opacity="0.4"/>
+  <rect x="2" y="2" width="1196" height="356" rx="10" fill="none" stroke="#45474B" stroke-width="2"/>
+
+  <!-- brand mark -->
+  <g transform="translate(72,64)">
+    <rect width="96" height="96" rx="10" fill="#26282B" stroke="#45474B" stroke-width="3"/>
+    <path d="M25 25H58.5C65.4 25 71 30.6 71 37.5C71 44.4 65.4 50 58.5 50H39.6V65.5H25V25Z" fill="#FF8A32"/>
+    <rect x="46.5" y="58.5" width="25.5" height="10.5" fill="#F5F2ED"/>
+    <rect x="39.6" y="35.1" width="15.6" height="8.4" fill="#26282B"/>
+  </g>
+
+  <text x="204" y="106" font-family="Consolas, 'Courier New', monospace" font-size="20" letter-spacing="5" fill="#FF8A32">AUTONOMOUS HOUSEHOLD RECOVERY INTELLIGENCE</text>
+  <text x="200" y="188" font-family="'Segoe UI', Arial, Helvetica, sans-serif" font-size="84" font-weight="700" fill="#F5F2ED">RE<tspan fill="#FF8A32">:</tspan>STORE</text>
+  <text x="204" y="234" font-family="'Segoe UI', Arial, Helvetica, sans-serif" font-size="24" letter-spacing="9" fill="#B8B8B8">RECOVER.  REBUILD.  RESTORE.</text>
+
+  <!-- lifecycle rail -->
+  <g transform="translate(72,286)" font-family="Consolas, 'Courier New', monospace" font-size="10">
+    <line x1="8" y1="14" x2="1044" y2="14" stroke="url(#rail)" stroke-width="2"/>
+    <g>
+      <rect x="0" y="0" width="96" height="28" rx="4" fill="#FF8A32"/>
+      <text x="48" y="18" text-anchor="middle" fill="#202124" font-weight="700">01 REPORTED</text>
+    </g>
+    <g transform="translate(106,0)">
+      <rect x="0" y="0" width="96" height="28" rx="4" fill="#26282B" stroke="#45474B"/>
+      <text x="48" y="18" text-anchor="middle" fill="#B8B8B8">02 ASSESS</text>
+    </g>
+    <g transform="translate(212,0)">
+      <rect x="0" y="0" width="96" height="28" rx="4" fill="#26282B" stroke="#45474B"/>
+      <text x="48" y="18" text-anchor="middle" fill="#B8B8B8">03 EVIDENCE</text>
+    </g>
+    <g transform="translate(318,0)">
+      <rect x="0" y="0" width="96" height="28" rx="4" fill="#26282B" stroke="#45474B"/>
+      <text x="48" y="18" text-anchor="middle" fill="#B8B8B8">04 DOCUMENTS</text>
+    </g>
+    <g transform="translate(424,0)">
+      <rect x="0" y="0" width="96" height="28" rx="4" fill="#26282B" stroke="#45474B"/>
+      <text x="48" y="18" text-anchor="middle" fill="#B8B8B8">05 PLANNING</text>
+    </g>
+    <g transform="translate(530,0)">
+      <rect x="0" y="0" width="96" height="28" rx="4" fill="#26282B" stroke="#45474B"/>
+      <text x="48" y="18" text-anchor="middle" fill="#B8B8B8">06 TASKS</text>
+    </g>
+    <g transform="translate(636,0)">
+      <rect x="0" y="0" width="96" height="28" rx="4" fill="#26282B" stroke="#45474B"/>
+      <text x="48" y="18" text-anchor="middle" fill="#B8B8B8">07 APPROVAL</text>
+    </g>
+    <g transform="translate(742,0)">
+      <rect x="0" y="0" width="96" height="28" rx="4" fill="#26282B" stroke="#45474B"/>
+      <text x="48" y="18" text-anchor="middle" fill="#B8B8B8">08 ACTION</text>
+    </g>
+    <g transform="translate(848,0)">
+      <rect x="0" y="0" width="96" height="28" rx="4" fill="#26282B" stroke="#45474B"/>
+      <text x="48" y="18" text-anchor="middle" fill="#B8B8B8">09 VERIFY</text>
+    </g>
+    <g transform="translate(954,0)">
+      <rect x="0" y="0" width="96" height="28" rx="4" fill="#26282B" stroke="#FF8A32"/>
+      <text x="48" y="18" text-anchor="middle" fill="#FF8A32">10 DONE</text>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,163 @@
+@import "tailwindcss";
+
+@theme {
+  --color-charcoal-950: #18191B;
+  --color-charcoal-900: #202124;
+  --color-charcoal-850: #26282B;
+  --color-charcoal-800: #303236;
+  --color-charcoal-750: #383A3F;
+  --color-charcoal-700: #45474B;
+  --color-charcoal-600: #5A5C61;
+
+  --color-restore-orange: #FF8A32;
+  --color-restore-orange-hover: #FF9C4D;
+  --color-restore-amber: #F5B942;
+  --color-restore-text: #F5F2ED;
+  --color-restore-muted: #B8B8B8;
+  --color-restore-dim: #8D8E92;
+  --color-restore-success: #55B987;
+  --color-restore-warning: #F5B942;
+  --color-restore-error: #EF6461;
+
+  --font-display: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  background-color: #202124;
+  color: #F5F2ED;
+  font-family: var(--font-sans);
+}
+
+* {
+  box-sizing: border-box;
+  border-color: #45474B;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+  background-color: #202124;
+  color: #F5F2ED;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tech {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle industrial precision surface texture */
+.grid-surface {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+/* Hairline orange accent bar */
+.accent-rule {
+  position: relative;
+}
+.accent-rule::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background-color: #FF8A32;
+}
+
+/* Subtle focus rings matching charcoal + orange identity */
+:focus-visible {
+  outline: 2px solid #FF8A32;
+  outline-offset: 2px;
+}
+
+/* Refined dark scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #202124;
+}
+::-webkit-scrollbar-thumb {
+  background: #45474B;
+  border-radius: 2px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #FF8A32;
+}
+
+/* Voice Recovery operator — orb motion */
+@keyframes voice-listen-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+}
+
+@keyframes voice-speak-ripple {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(1.35);
+    opacity: 0;
+  }
+}
+
+@keyframes voice-orb-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.03);
+  }
+}
+
+.voice-orb-listen {
+  animation: voice-listen-pulse 1.8s ease-in-out infinite;
+}
+
+.voice-orb-speak {
+  animation: voice-orb-breathe 0.9s ease-in-out infinite;
+}
+
+.voice-orb-ripple {
+  animation: voice-speak-ripple 1.4s ease-out infinite;
+}
+
+.voice-orb-ripple-delayed {
+  animation: voice-speak-ripple 1.4s ease-out 0.7s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-orb-listen,
+  .voice-orb-speak,
+  .voice-orb-ripple,
+  .voice-orb-ripple-delayed {
+    animation: none;
+  }
+}
