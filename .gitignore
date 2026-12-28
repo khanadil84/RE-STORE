@@ -5,3 +5,26 @@ __pycache__/
 .env
 backend/.env
 backend/storage/
+# Private environment
+.env
+.env.*
+!.env.example
+.venv/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Frontend
+node_modules/
+dist/
+
+# Private uploaded evidence
+storage/
+backend/storage/
