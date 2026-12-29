@@ -191,6 +191,29 @@ class ConversationMemoryUnitTests(unittest.TestCase):
                 text,
             )
 
+    def test_short_acknowledgements_are_clear_confirmed_speech(self):
+        # "हाँ"/"जी"/"अच्छा" carry fewer than three letters or are missing from
+        # the recognition vocabulary, yet they are real answers.
+        for text in ("हाँ", "जी", "अच्छा", "ठीक है", "हाँ।", "ok", "Yes"):
+            result = memory.assess_transcript_clarity(text)
+            self.assertEqual(result["clarity"], memory.CLARITY_CLEAR, text)
+            self.assertEqual(result["reason"], "ack", text)
+
+    def test_ack_whitelist_is_exact_match_and_does_not_mask_gibberish(self):
+        self.assertEqual(
+            memory.assess_transcript_clarity("ab")["clarity"],
+            memory.CLARITY_UNCERTAIN,
+        )
+        self.assertEqual(
+            memory.assess_transcript_clarity("??##$$%%")["clarity"],
+            memory.CLARITY_UNCERTAIN,
+        )
+        gibberish = "ही हस द डंब्रो। आईक बूदर हगारी में ब्रब।"
+        self.assertEqual(
+            memory.assess_transcript_clarity(gibberish)["clarity"],
+            memory.CLARITY_UNCERTAIN,
+        )
+
 
 class DuplicateQuestionGuardTests(unittest.TestCase):
     def test_question_on_answered_topic_is_removed(self):
@@ -235,6 +258,38 @@ class DuplicateQuestionGuardTests(unittest.TestCase):
         self.assertFalse(removed)
         self.assertEqual(filtered, reply)
         self.assertEqual(dropped, [])
+
+    def test_new_document_followup_is_kept_even_on_answered_topic(self):
+        # Only the Aadhaar card was answered; a follow-up naming the ration
+        # card is new information, not a duplicate question.
+        reply = "Kya ration card bhi nasht hua?"
+        filtered, removed, dropped = memory.filter_duplicate_questions(
+            reply,
+            {"damaged_documents"},
+            answer_summaries={"damaged_documents": "Mera aadhaar card nasht hua"},
+        )
+        self.assertFalse(removed)
+        self.assertEqual(filtered, reply)
+        self.assertEqual(dropped, [])
+
+    def test_same_document_reask_is_still_removed(self):
+        reply = "Kya aadhaar card nasht hua?"
+        filtered, removed, dropped = memory.filter_duplicate_questions(
+            reply,
+            {"damaged_documents"},
+            answer_summaries={"damaged_documents": "Mera aadhaar card nasht hua"},
+        )
+        self.assertTrue(removed)
+        self.assertNotIn("aadhaar", filtered)
+        self.assertEqual(len(dropped), 1)
+
+    def test_caller_supplied_fallback_is_used_when_everything_removed(self):
+        reply = "Which documents were damaged?"
+        filtered, removed, _ = memory.filter_duplicate_questions(
+            reply, {"damaged_documents"}, fallback="Okay, noted. Next step."
+        )
+        self.assertTrue(removed)
+        self.assertEqual(filtered, "Okay, noted. Next step.")
 
 
 class ConversationPersistenceTests(unittest.TestCase):
@@ -358,6 +413,67 @@ class ConversationPersistenceTests(unittest.TestCase):
             summary = memory.summarize_memory(conn, self.mission_id)
             self.assertEqual(len(summary["answered_questions"]), 1)
             self.assertEqual(len(summary["open_questions"]), 0)
+
+    def test_question_utterances_do_not_mark_topics_answered(self):
+        with self.raw_db() as conn:
+            asked_only = memory.mark_topics_answered(
+                conn,
+                self.mission_id,
+                "क्या राशन कार्ड भी नष्ट हुआ?",
+                "turn-q1",
+            )
+            conn.commit()
+            self.assertEqual(asked_only, [])
+            answered_rows = conn.execute(
+                """
+                SELECT COUNT(*) AS n FROM conversation_questions
+                WHERE mission_id = ? AND status = 'answered'
+                """,
+                (self.mission_id,),
+            ).fetchone()
+            self.assertEqual(answered_rows["n"], 0)
+
+            statement = memory.mark_topics_answered(
+                conn,
+                self.mission_id,
+                "आधार कार्ड नष्ट हुआ",
+                "turn-a1",
+            )
+            conn.commit()
+            self.assertIn("damaged_documents", statement)
+
+            # A question followed by its answer marks the topic from the
+            # answer fragment only.
+            mixed = memory.mark_topics_answered(
+                conn,
+                self.mission_id,
+                "क्या घर सुरक्षित है? हाँ, हम सुरक्षित हैं",
+                "turn-a2",
+            )
+            conn.commit()
+            self.assertIn("household_safety", mixed)
+
+    def test_answered_summaries_maps_answered_topics_only(self):
+        with self.raw_db() as conn:
+            memory.mark_topics_answered(
+                conn,
+                self.mission_id,
+                "बाढ़ से आधार कार्ड नष्ट हुआ",
+                "turn-s1",
+            )
+            memory.record_questions_asked(
+                conn,
+                self.mission_id,
+                "Are you safe right now?",
+                "turn-s2",
+            )
+            conn.commit()
+
+            summaries = memory.answered_summaries(conn, self.mission_id)
+            self.assertIn("disaster_type", summaries)
+            self.assertIn("damaged_documents", summaries)
+            self.assertIn("बाढ़", summaries["disaster_type"])
+            self.assertNotIn("household_safety", summaries)
 
 
 class AutonomousRecoveryPlannerTests(unittest.TestCase):
