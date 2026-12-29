@@ -1,4 +1,4 @@
-import json
+﻿import json
 import hashlib
 import re
 from contextlib import asynccontextmanager
@@ -41,6 +41,7 @@ app.add_middleware(
         "http://127.0.0.1:5173",
         "http://localhost:4173",
         "http://127.0.0.1:4173",
+        "https://restore-frontend.onrender.com",
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -1744,4 +1745,5 @@ app.include_router(voice_router)
 from backend.app.api.orchestrator_router import router as orchestrator_router
 
 app.include_router(orchestrator_router)
+
 
