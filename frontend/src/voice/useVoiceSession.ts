@@ -162,6 +162,8 @@ export function useVoiceSession(options: UseVoiceSessionOptions) {
   const socketRef = useRef<VoiceSocketLike | null>(null)
   const sessionIdRef = useRef<string | null>(null)
   const captureActiveRef = useRef(false)
+  const captureFailedRef = useRef(false)
+  const startingRef = useRef(false)
   const mutedRef = useRef(false)
   const intentionalCloseRef = useRef(false)
   const disposedRef = useRef(false)
@@ -175,6 +177,10 @@ export function useVoiceSession(options: UseVoiceSessionOptions) {
   const ignoreAudioRef = useRef(false)
   const lastFinalRef = useRef<{ text: string; at: number } | null>(null)
   const entrySeqRef = useRef(0)
+  // recoverListening / resumeReconnect are defined after the reconnect
+  // machinery; earlier callbacks reach them through these refs at call time.
+  const recoverListeningRef = useRef<() => void>(() => {})
+  const resumeReconnectRef = useRef<() => Promise<void>>(async () => {})
   const optionsRef = useRef({ missionId, languageCode, householdContext, reconnectAttempts })
   optionsRef.current = { missionId, languageCode, householdContext, reconnectAttempts }
 
@@ -205,6 +211,17 @@ export function useVoiceSession(options: UseVoiceSessionOptions) {
     }, PING_INTERVAL_MS)
   }, [clearPing])
 
+  const sendFrame = useCallback((frame: ArrayBuffer) => {
+    if (disposedRef.current || !captureActiveRef.current || mutedRef.current) return
+    const socket = socketRef.current
+    if (!socket || socket.readyState !== SOCKET_OPEN) return
+    try {
+      socket.send(frame)
+    } catch {
+      // close handler will reconnect
+    }
+  }, [])
+
   const resumeListening = useCallback(() => {
     if (disposedRef.current || !sessionIdRef.current) return
     const socket = socketRef.current
@@ -234,14 +251,38 @@ export function useVoiceSession(options: UseVoiceSessionOptions) {
     }
     awaitingTurnRef.current = false
     ignoreAudioRef.current = false
-    resumeListening()
-  }, [resumeListening, setStatus])
+    recoverListeningRef.current()
+  }, [setStatus])
 
   const handlePlaybackEnd = useCallback(() => {
     if (awaitingTurnRef.current) {
       settleTurn()
     }
   }, [settleTurn])
+
+  const attachEngineCallbacks = useCallback(
+    (engine: VoiceEngineLike) => {
+      engine.onPlaybackStart = () => {
+        if (!disposedRef.current) setStatus('SPEAKING')
+      }
+      engine.onPlaybackEnd = handlePlaybackEnd
+      engine.onPlaybackError = (message) => {
+        if (disposedRef.current) return
+        setError(message)
+        setStatus('ERROR')
+      }
+      engine.onCaptureError = (message) => {
+        if (disposedRef.current) return
+        // Remember the failure so the next resume() restarts capture
+        // instead of leaving a dead microphone behind.
+        captureFailedRef.current = true
+        setError(message)
+        captureActiveRef.current = false
+        setStatus('ERROR')
+      }
+    },
+    [handlePlaybackEnd, setStatus],
+  )
 
   const handleTurnEvent = useCallback(
     (event: VoiceTurnEvent) => {
@@ -418,7 +459,7 @@ export function useVoiceSession(options: UseVoiceSessionOptions) {
           streamFinishedRef.current = true
           awaitingTurnRef.current = false
           ignoreAudioRef.current = false
-          resumeListening()
+          recoverListeningRef.current()
           return
         }
         engineRef.current?.interruptPlayback()
@@ -433,7 +474,7 @@ export function useVoiceSession(options: UseVoiceSessionOptions) {
       streamFinishedRef.current = true
       settleTurn()
     },
-    [deps, handleTurnEvent, resumeListening, settleTurn, setStatus],
+    [deps, handleTurnEvent, settleTurn, setStatus],
   )
 
   const handleUserTurnRef = useRef(handleUserTurn)
@@ -570,12 +611,37 @@ export function useVoiceSession(options: UseVoiceSessionOptions) {
   const retryConnectRef = useRef(retryConnect)
   retryConnectRef.current = retryConnect
 
+  // Resume listening when possible; when the socket is gone, reconnect
+  // instead of surfacing a dead-end error (used after playback ends, an
+  // interrupt, or an aborted turn).
+  const recoverListening = useCallback(() => {
+    if (disposedRef.current || !sessionIdRef.current) return
+    const socket = socketRef.current
+    if (!socket || socket.readyState !== SOCKET_OPEN) {
+      void resumeReconnectRef.current()
+      return
+    }
+    resumeListening()
+  }, [resumeListening])
+  recoverListeningRef.current = recoverListening
+
+  // User-driven reconnect from resume(): the previous reconnect budget may
+  // already be spent, so start a fresh one instead of failing immediately.
+  const resumeReconnect = useCallback(async () => {
+    if (disposedRef.current || !sessionIdRef.current) return
+    if (connectingRef.current) return
+    reconnectAttemptRef.current = 0
+    await retryConnectRef.current()
+  }, [])
+  resumeReconnectRef.current = resumeReconnect
+
   const teardown = useCallback(
     async (finalStatus: VoiceStatus, callServerEnd: boolean) => {
       intentionalCloseRef.current = true
       disposedRef.current = true
       clearPing()
       captureActiveRef.current = false
+      captureFailedRef.current = false
 
       abortRef.current?.abort()
       abortRef.current = null
@@ -633,6 +699,7 @@ export function useVoiceSession(options: UseVoiceSessionOptions) {
   )
 
   const start = useCallback(async () => {
+    if (startingRef.current) return
     const currentMission = optionsRef.current.missionId
     if (!currentMission) {
       setError('Select a recovery mission before starting a voice conversation.')
@@ -649,136 +716,121 @@ export function useVoiceSession(options: UseVoiceSessionOptions) {
     ) {
       return
     }
-
-    if (sessionIdRef.current || engineRef.current || socketRef.current) {
-      await teardown('IDLE', Boolean(sessionIdRef.current))
-    }
-
-    disposedRef.current = false
-    intentionalCloseRef.current = false
-    reconnectAttemptRef.current = 0
-    setError(null)
-    setEntries([])
-    setStagedPrompt(null)
-    setTurnIndex(0)
-    setSttNotice(null)
-    setDetectedLanguage(null)
-    lastFinalRef.current = null
-    setStatus('CONNECTING')
-
-    const engine = deps.createEngine()
-    engineRef.current = engine
-    engine.onPlaybackStart = () => {
-      if (!disposedRef.current) setStatus('SPEAKING')
-    }
-    engine.onPlaybackEnd = handlePlaybackEnd
-    engine.onPlaybackError = (message) => {
-      if (disposedRef.current) return
-      setError(message)
-      setStatus('ERROR')
-    }
-    engine.onCaptureError = (message) => {
-      if (disposedRef.current) return
-      setError(message)
-      captureActiveRef.current = false
-      setStatus('ERROR')
-    }
-
+    // One start at a time: a second click while the first start is still
+    // awaiting teardown/session creation must not open a second session.
+    startingRef.current = true
     try {
-      await engine.startCapture((frame) => {
-        if (disposedRef.current || !captureActiveRef.current || mutedRef.current) return
-        const socket = socketRef.current
-        if (!socket || socket.readyState !== SOCKET_OPEN) return
+      if (sessionIdRef.current || engineRef.current || socketRef.current) {
+        await teardown('IDLE', Boolean(sessionIdRef.current))
+      }
+
+      disposedRef.current = false
+      intentionalCloseRef.current = false
+      reconnectAttemptRef.current = 0
+      captureFailedRef.current = false
+      setError(null)
+      setEntries([])
+      setStagedPrompt(null)
+      setTurnIndex(0)
+      setSttNotice(null)
+      setDetectedLanguage(null)
+      lastFinalRef.current = null
+      setStatus('CONNECTING')
+
+      const engine = deps.createEngine()
+      engineRef.current = engine
+      attachEngineCallbacks(engine)
+
+      try {
+        await engine.startCapture(sendFrame)
+      } catch (err) {
+        const name = err instanceof DOMException ? err.name : ''
+        if (name === 'NotAllowedError') {
+          setMicPermission('denied')
+          setError('Microphone permission denied. Allow microphone access to use voice recovery.')
+        } else if (name === 'NotFoundError') {
+          setMicPermission('unavailable')
+          setError('No microphone was found on this device.')
+        } else {
+          setMicPermission('unavailable')
+          setError(describeError(err))
+        }
         try {
-          socket.send(frame)
+          await engine.dispose()
         } catch {
-          // close handler will reconnect
+          // ignore
         }
-      })
-    } catch (err) {
-      const name = err instanceof DOMException ? err.name : ''
-      if (name === 'NotAllowedError') {
-        setMicPermission('denied')
-        setError('Microphone permission denied. Allow microphone access to use voice recovery.')
-      } else if (name === 'NotFoundError') {
-        setMicPermission('unavailable')
-        setError('No microphone was found on this device.')
-      } else {
-        setMicPermission('unavailable')
-        setError(describeError(err))
+        engineRef.current = null
+        setStatus('ERROR')
+        return
       }
-      try {
-        await engine.dispose()
-      } catch {
-        // ignore
-      }
-      engineRef.current = null
-      setStatus('ERROR')
-      return
-    }
-    setMicPermission('granted')
+      setMicPermission('granted')
 
-    let sessionCreated = false
-    try {
-      const contextPayload = optionsRef.current.householdContext ?? undefined
-      const response = await deps.createSession({
-        mission_id: currentMission,
-        language_code: optionsRef.current.languageCode,
-        consent: true,
-        household_context: contextPayload,
-      })
-      sessionIdRef.current = response.session.id
-      setSessionId(response.session.id)
-      sessionCreated = true
-    } catch (err) {
-      if (
-        err instanceof ApiError &&
-        err.status === 422 &&
-        optionsRef.current.householdContext &&
-        String(err.message).includes('context_too_large')
-      ) {
+      let sessionCreated = false
+      try {
+        const contextPayload = optionsRef.current.householdContext ?? undefined
+        const response = await deps.createSession({
+          mission_id: currentMission,
+          language_code: optionsRef.current.languageCode,
+          consent: true,
+          household_context: contextPayload,
+        })
+        sessionIdRef.current = response.session.id
+        setSessionId(response.session.id)
+        sessionCreated = true
+      } catch (err) {
+        if (
+          err instanceof ApiError &&
+          err.status === 422 &&
+          optionsRef.current.householdContext &&
+          String(err.message).includes('context_too_large')
+        ) {
+          try {
+            const response = await deps.createSession({
+              mission_id: currentMission,
+              language_code: optionsRef.current.languageCode,
+              consent: true,
+            })
+            sessionIdRef.current = response.session.id
+            setSessionId(response.session.id)
+            sessionCreated = true
+          } catch (retryErr) {
+            setError(describeError(retryErr))
+          }
+        } else {
+          setError(describeError(err))
+        }
+      }
+
+      if (!sessionCreated) {
         try {
-          const response = await deps.createSession({
-            mission_id: currentMission,
-            language_code: optionsRef.current.languageCode,
-            consent: true,
-          })
-          sessionIdRef.current = response.session.id
-          setSessionId(response.session.id)
-          sessionCreated = true
-        } catch (retryErr) {
-          setError(describeError(retryErr))
+          await engine.dispose()
+        } catch {
+          // ignore
         }
-      } else {
-        setError(describeError(err))
+        engineRef.current = null
+        setStatus('ERROR')
+        return
       }
-    }
 
-    if (!sessionCreated) {
-      try {
-        await engine.dispose()
-      } catch {
-        // ignore
+      const connected = await connectOnce()
+      if (disposedRef.current) return
+      if (!connected) {
+        setError('Could not connect to realtime transcription.')
+        await teardown('ERROR', true)
+        return
       }
-      engineRef.current = null
-      setStatus('ERROR')
-      return
-    }
 
-    const connected = await connectOnce()
-    if (disposedRef.current) return
-    if (!connected) {
-      setError('Could not connect to realtime transcription.')
-      await teardown('ERROR', true)
-      return
+      setStatus('LISTENING')
+      captureActiveRef.current = true
+    } finally {
+      startingRef.current = false
     }
-
-    setStatus('LISTENING')
-    captureActiveRef.current = true
   }, [
+    attachEngineCallbacks,
     connectOnce,
     deps,
-    handlePlaybackEnd,
+    sendFrame,
     setStatus,
     teardown,
   ])
@@ -815,11 +867,11 @@ export function useVoiceSession(options: UseVoiceSessionOptions) {
     engineRef.current?.interruptPlayback()
     if (awaitingTurnRef.current && streamFinishedRef.current) {
       awaitingTurnRef.current = false
-      resumeListening()
+      recoverListeningRef.current()
     }
-  }, [resumeListening])
+  }, [])
 
-  const resume = useCallback(() => {
+  const resume = useCallback(async () => {
     if (!sessionIdRef.current || disposedRef.current) return
     setError(null)
     if (awaitingTurnRef.current) {
@@ -827,8 +879,27 @@ export function useVoiceSession(options: UseVoiceSessionOptions) {
       engineRef.current?.interruptPlayback()
       awaitingTurnRef.current = false
     }
-    resumeListening()
-  }, [resumeListening])
+    // A dead microphone (device unplugged, track ended) must be restarted
+    // before listening can actually resume.
+    if (captureFailedRef.current) {
+      const engine = engineRef.current
+      if (!engine) {
+        captureFailedRef.current = false
+      } else {
+        try {
+          await engine.startCapture(sendFrame)
+          captureFailedRef.current = false
+          engine.setCaptureEnabled(!mutedRef.current)
+        } catch {
+          captureFailedRef.current = true
+          setError('Microphone capture could not be restarted.')
+          setStatus('ERROR')
+          return
+        }
+      }
+    }
+    recoverListeningRef.current()
+  }, [sendFrame, setStatus])
 
   const confirmStagedFacts = useCallback(
     async (confirm: boolean) => {
