@@ -41,6 +41,7 @@ class FakeSocket implements VoiceSocketLike {
 class FakeEngine implements VoiceEngineLike {
   disposed = false
   captureEnabled = true
+  captureStarts = 0
   pending = false
   playing = false
   private emitter: ((frame: ArrayBuffer) => void) | null = null
@@ -50,6 +51,7 @@ class FakeEngine implements VoiceEngineLike {
   onCaptureError: ((message: string) => void) | null = null
 
   async startCapture(onFrame: (frame: ArrayBuffer) => void) {
+    this.captureStarts += 1
     this.emitter = onFrame
   }
 
@@ -96,6 +98,7 @@ class FakeEngine implements VoiceEngineLike {
 
 interface StreamHandlers {
   onEvent: (event: VoiceTurnEvent) => void
+  signal?: AbortSignal
 }
 
 interface Harness {
@@ -127,13 +130,14 @@ const NORMAL_META: Extract<VoiceTurnEvent, { type: 'meta' }> = {
 function setupHarness(
   options: {
     openMode?: 'open' | 'fail'
+    failOpenCalls?: number[]
     reconnectAttempts?: number
     captureError?: DOMException
     streamScript?: (
       payload: { transcript: string; client_turn_id: string },
       handlers: StreamHandlers,
       call: number,
-    ) => void
+    ) => void | Promise<void>
   } = {},
 ): Harness {
   const sockets: FakeSocket[] = []
@@ -147,10 +151,13 @@ function setupHarness(
 
   const openSocket = vi.fn(() => {
     const socket = new FakeSocket()
+    const call = sockets.length
     sockets.push(socket)
     window.setTimeout(() => {
-      if (openMode === 'open') socket.open()
-      else socket.drop(1006)
+      const shouldFail =
+        openMode === 'fail' || Boolean(options.failOpenCalls?.includes(call))
+      if (shouldFail) socket.drop(1006)
+      else socket.open()
     }, 0)
     return socket
   })
@@ -193,8 +200,7 @@ function setupHarness(
     ) => {
       streamCall += 1
       if (options.streamScript) {
-        options.streamScript(payload, handlers, streamCall)
-        return
+        return options.streamScript(payload, handlers, streamCall)
       }
       handlers.onEvent({
         ...NORMAL_META,
@@ -628,5 +634,96 @@ describe('useVoiceSession', () => {
     await waitFor(() => expect(view.result.current.detectedLanguage).toBe('hi-IN'))
     await waitFor(() => expect(view.result.current.turnIndex).toBe(1))
     expect(view.result.current.detectedLanguage).toBe('hi-IN')
+  })
+
+  it('resume reconnects after the reconnect budget was spent', async () => {
+    const harness = setupHarness({ failOpenCalls: [1] })
+    const view = await startSession(harness, { reconnectAttempts: 1 })
+
+    act(() => {
+      harness.socket.drop(1006)
+    })
+    await waitFor(() => expect(view.result.current.status).toBe('ERROR'), { timeout: 4000 })
+    expect(view.result.current.error).toBe('Realtime transcription connection was lost.')
+    expect(harness.sockets.length).toBe(2)
+
+    await act(async () => {
+      await view.result.current.resume()
+    })
+    await waitFor(() => expect(view.result.current.status).toBe('LISTENING'), {
+      timeout: 4000,
+    })
+    expect(view.result.current.error).toBeNull()
+    expect(harness.sockets.length).toBe(3)
+
+    const frame = new ArrayBuffer(8)
+    act(() => {
+      harness.engine.emitFrame(frame)
+    })
+    expect(harness.sockets[2].sent).toContain(frame)
+  })
+
+  it('resume restarts capture after the microphone failed', async () => {
+    const harness = setupHarness()
+    const view = await startSession(harness)
+    expect(harness.engine.captureStarts).toBe(1)
+
+    act(() => {
+      harness.engine.onCaptureError?.('Microphone device disconnected.')
+    })
+    expect(view.result.current.status).toBe('ERROR')
+    expect(view.result.current.error).toContain('disconnected')
+
+    await act(async () => {
+      await view.result.current.resume()
+    })
+    await waitFor(() => expect(view.result.current.status).toBe('LISTENING'))
+    expect(view.result.current.error).toBeNull()
+    expect(harness.engine.captureStarts).toBe(2)
+
+    const frame = new ArrayBuffer(8)
+    act(() => {
+      harness.engine.emitFrame(frame)
+    })
+    expect(harness.socket.sent).toContain(frame)
+  })
+
+  it('a second start while the first is in flight creates only one session', async () => {
+    const harness = setupHarness()
+    const view = renderVoice(harness)
+
+    await act(async () => {
+      await Promise.all([view.result.current.start(), view.result.current.start()])
+    })
+    await waitFor(() => expect(view.result.current.status).toBe('LISTENING'))
+
+    expect(harness.createSession).toHaveBeenCalledTimes(1)
+    expect(harness.openSocket).toHaveBeenCalledTimes(1)
+    expect(harness.engine.disposed).toBe(false)
+    expect(harness.endSession).not.toHaveBeenCalled()
+  })
+
+  it('interrupt aborts a pending turn and returns to listening', async () => {
+    const harness = setupHarness({
+      streamScript: (_payload, handlers) =>
+        new Promise<void>((_resolve, reject) => {
+          handlers.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'))
+          })
+        }),
+    })
+    const view = await startSession(harness)
+
+    await act(async () => {
+      harness.socket.message({ type: 'final', text: 'beech mein roko' })
+    })
+    await waitFor(() => expect(view.result.current.status).toBe('PROCESSING'))
+
+    await act(async () => {
+      view.result.current.interrupt()
+    })
+    await waitFor(() => expect(view.result.current.status).toBe('LISTENING'))
+    expect(view.result.current.error).toBeNull()
+    expect(harness.streamTurn).toHaveBeenCalledTimes(1)
   })
 })
