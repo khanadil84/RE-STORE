@@ -48,9 +48,36 @@ LATIN_RE = re.compile(r"[A-Za-z]")
 UNCERTAINTY_MARKERS = (
     "[inaudible]",
     "[unclear]",
-    "\ufffd",
+    "�",
     "???",
     "###",
+)
+
+# Exact-match acknowledgements that are valid confirmed speech despite being
+# shorter than three letters or absent from RECOGNITION_VOCAB.
+SHORT_ACKS = frozenset(
+    {
+        "हाँ",
+        "हां",
+        "हूँ",
+        "हम्म",
+        "जी",
+        "अच्छा",
+        "ठीक है",
+        "बिल्कुल",
+        "yes",
+        "yeah",
+        "yep",
+        "ok",
+        "okay",
+        "sure",
+        "hmm",
+        "haan",
+        "ji",
+        "acha",
+        "theek hai",
+        "bilkul",
+    }
 )
 
 QUESTION_STARTERS_EN = (
@@ -630,6 +657,13 @@ def assess_transcript_clarity(text: str) -> dict:
         return {"clarity": CLARITY_UNCERTAIN, "reason": "empty"}
 
     lowered = stripped.lower()
+
+    # Short acknowledgements ("हाँ", "जी", "अच्छा", "ok") are real speech even
+    # though they carry fewer than three letters or are missing from the
+    # recognition vocabulary. Exact match only, so gibberish still fails.
+    if lowered.strip(".?!।, ") in SHORT_ACKS:
+        return {"clarity": CLARITY_CLEAR, "reason": "ack"}
+
     for marker in UNCERTAINTY_MARKERS:
         if marker in lowered:
             return {"clarity": CLARITY_UNCERTAIN, "reason": "uncertainty_marker"}
@@ -784,15 +818,34 @@ def _split_sentences(reply: str) -> list[str]:
     ]
 
 
+def _mentions_new_document(sentence: str, answer_summaries: dict | None) -> bool:
+    """Whether the sentence names a document the recorded answers never covered.
+
+    Lets a follow-up like "क्या राशन कार्ड भी नष्ट हुआ?" survive when only the
+    Aadhaar card was answered earlier: same topic, new document.
+    """
+    if not answer_summaries:
+        return False
+    sentence_docs = set(extract_document_names(sentence))
+    if not sentence_docs:
+        return False
+    known: set[str] = set()
+    for summary in answer_summaries.values():
+        known.update(extract_document_names(summary or ""))
+    return bool(sentence_docs - known)
+
+
 def filter_duplicate_questions(
     reply: str,
     answered_topics: set[str] | list[str],
     fallback: str | None = None,
+    answer_summaries: dict | None = None,
 ) -> tuple[str, bool, list[str]]:
     """Drop question sentences that only re-ask already answered topics.
 
     A question is removed only when every topic it touches is already
-    answered, so questions about still-open topics survive.
+    answered, and never when it names a document absent from the recorded
+    answers (a partial-answer follow-up is new information, not a repeat).
     """
     answered = {topic for topic in answered_topics if topic in TOPIC_REGISTRY}
     if not reply or not answered:
@@ -812,6 +865,9 @@ def filter_duplicate_questions(
             or _contains_any(sentence, spec["answer_keywords"])
         }
         if matched and matched.issubset(answered):
+            if _mentions_new_document(sentence, answer_summaries):
+                kept.append(sentence)
+                continue
             removed.append(sentence)
             continue
         kept.append(sentence)
@@ -875,13 +931,25 @@ def record_questions_asked(connection, mission_id: str, reply: str, turn_id: str
     return asked
 
 
+def _non_question_text(text: str) -> str:
+    """Drop question fragments from an utterance.
+
+    Asking about a topic is not answering it: without this, a user who asks
+    "क्या राशन कार्ड भी नष्ट हुआ?" would have the topic marked answered and
+    every later follow-up on it would be suppressed as a duplicate.
+    """
+    parts = re.split(r"(?<=[.?!।!?])\s+|\n|,", text or "")
+    kept = [part.strip() for part in parts if part.strip() and not _sentence_is_question(part)]
+    return " ".join(kept).strip()
+
+
 def mark_topics_answered(
     connection,
     mission_id: str,
     transcript: str,
     turn_id: str | None = None,
 ) -> list[str]:
-    answered = detect_answered_topics(transcript)
+    answered = detect_answered_topics(_non_question_text(transcript))
     if not answered:
         return []
 
@@ -1096,6 +1164,20 @@ def answered_topics(connection, mission_id: str) -> set[str]:
     }
 
 
+def answered_summaries(connection, mission_id: str) -> dict[str, str]:
+    """Map each answered topic to its recorded answer summary."""
+    return {
+        row["topic"]: row["answer_summary"] or ""
+        for row in connection.execute(
+            """
+            SELECT topic, answer_summary FROM conversation_questions
+            WHERE mission_id = ? AND status = 'answered'
+            """,
+            (mission_id,),
+        ).fetchall()
+    }
+
+
 def next_missing_topics(connection, mission_id: str, limit: int = 5) -> list[dict]:
     answered = answered_topics(connection, mission_id)
     return [
@@ -1305,6 +1387,7 @@ __all__ = [
     "PROVENANCE_USER_STATED",
     "TOPIC_ORDER",
     "TOPIC_REGISTRY",
+    "answered_summaries",
     "answered_topics",
     "assess_transcript_clarity",
     "build_memory_block",
