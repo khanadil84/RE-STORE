@@ -352,6 +352,17 @@ Base URL: `http://127.0.0.1:8000` — interactive docs at [`/docs`](http://127.0
 | **Voice transport** | WebSocket STT relay, NDJSON turn streaming, AudioWorklet capture (16 kHz mono) |
 | **Testing** | `unittest` (stdlib) for backend, Vitest for frontend |
 
+### Sarvam AI Products Used
+
+| Product / Model | Purpose in RE:STORE |
+|---|---|
+| Sarvam LLM (`sarvam-105b`) | AI-assisted recovery planning and conversation intelligence |
+| Saaras (`saaras:v4`) | Speech-to-text for the Voice Recovery Operator |
+| Bulbul (`bulbul:v4-flash`) | Text-to-speech responses |
+| Sarvam Document AI (powered by Sarvam Vision) | Parses uploaded documents into structured JSON |
+
+Document processing uses Sarvam's asynchronous Parse workflow: submit a document, retrieve its processing status, and fetch the results.
+
 ---
 
 ## Installation and Setup
