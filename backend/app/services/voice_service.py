@@ -65,10 +65,19 @@ SAFE_FALLBACK_REPLY = (
     "कोई भी आवेदन या बाहरी कार्रवाई स्वतः नहीं की गई है। "
     "आगे की कार्रवाई के लिए Approval Center से मानवीय अनुमोदन आवश्यक है।"
 )
+# Spoken when the model produced nothing usable: honest about the failure
+# instead of pretending an empty reply was a success.
+REPLY_UNAVAILABLE_REPLY = (
+    "माफ़ कीजिए, इस सवाल का जवाब तैयार नहीं हो पाया। "
+    "कृपया अपना सवाल दोबारा पूछें।"
+)
+DUPLICATE_FALLBACK_EN = (
+    "Okay, I have noted that. Let us move on to the next step."
+)
 
 # Fixed safety copy: never rewritten by the language-retry pass.
 CANNED_REPLIES = frozenset(
-    {TOOL_FAILURE_REPLY, SENSITIVE_DATA_REPLY, SAFE_FALLBACK_REPLY}
+    {TOOL_FAILURE_REPLY, SENSITIVE_DATA_REPLY, SAFE_FALLBACK_REPLY, REPLY_UNAVAILABLE_REPLY}
 )
 
 VOICE_SYSTEM_PROMPT = """You are RE:STORE, an empathetic household disaster recovery assistant operating as a voice operator.
@@ -180,8 +189,10 @@ ALLOWED_TOOL_NAMES = {
 
 UNCERTAIN_TRANSCRIPT_NOTE = (
     "NOTE: speech recognition for the latest utterance may be unreliable: "
-    "\"{transcript}\". Briefly confirm in one short sentence what you heard "
-    "before answering, in the user's language."
+    "\"{transcript}\". Do not guess and never invent words. First confirm in "
+    "one short sentence what you understood; if you cannot understand it, ask "
+    "the user to repeat rather than answering from assumption. Then continue "
+    "in the user's language."
 )
 
 LANGUAGE_FOLLOW_NOTE = (
@@ -194,6 +205,14 @@ LANGUAGE_RETRY_NOTE = (
     "Rewrite it in {language}, keeping the same meaning and the same short "
     "spoken style. Respond with ONLY one JSON object: "
     '{{"reply": "<short spoken reply entirely in {language}>", "tool": null}}'
+)
+
+FORMAT_CORRECTION_NOTE = (
+    "Your previous response was not usable. Reply with ONLY one JSON object, "
+    "no markdown and no extra text, in exactly this shape: "
+    '{{"reply": "<short spoken reply>", "tool": null}} '
+    'or {{"reply": "<short spoken reply>", '
+    '"tool": {{"name": "<allowed tool name>", "args": {{}}}}}}'
 )
 
 
@@ -235,6 +254,20 @@ class VoiceTurnError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+class VoiceLLMMalformedError(SarvamServiceError):
+    """The model answered, but its JSON payload could not be normalized.
+
+    Recoverable: run_voice_llm retries once with a corrective instruction
+    before giving up. Subclasses SarvamServiceError so every existing
+    ``except SarvamServiceError`` handler keeps working. ``raw_content``
+    carries the unusable body so the corrective call can echo it back.
+    """
+
+    def __init__(self, message: str, raw_content: str | None = None):
+        super().__init__(message)
+        self.raw_content = raw_content
 
 
 def utc_now_iso() -> str:
@@ -377,6 +410,13 @@ def map_upstream_event(event: dict) -> dict | None:
     return None
 
 
+def _empty_reply_fallback(detected_language: str | None) -> str:
+    """Honest spoken fallback when the model produced no usable reply."""
+    if detected_language == memory.LANGUAGE_EN:
+        return "Sorry, I could not prepare an answer for that. Please ask again."
+    return REPLY_UNAVAILABLE_REPLY
+
+
 def pick_tts_language(reply: str, session_language: str | None) -> str:
     """Pick the TTS language from the reply's script, not just the session.
 
@@ -399,7 +439,56 @@ def pick_tts_language(reply: str, session_language: str | None) -> str:
     return DEFAULT_LANGUAGE
 
 
-async def run_voice_llm(messages: list[dict], *, timeout: float = LLM_TIMEOUT_SECONDS) -> dict:
+def _strip_code_fences(text: str) -> str:
+    """Remove markdown code fences around an otherwise-valid JSON body."""
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        stripped = re.sub(r"^```[A-Za-z0-9_-]*\s*", "", stripped)
+        stripped = re.sub(r"\s*```$", "", stripped)
+    return stripped.strip()
+
+
+def _normalize_voice_payload(parsed: dict) -> dict:
+    """Coerce the model's JSON into ``{"reply": str, "tool": dict | None}``.
+
+    Accepts the shapes seen in production:
+    - ``{"reply": "...", "tool": {"name": ..., "args": {...}} | null}``
+    - ``{"tool": "tool_name", "args": {...}}`` with the reply omitted: the
+      grounding call composes the spoken reply, so an empty reply is fine
+      as long as a usable tool request is present.
+    """
+    reply = parsed.get("reply")
+    tool = parsed.get("tool")
+    args = parsed.get("args")
+
+    if isinstance(tool, str):
+        tool = {"name": tool, "args": args if isinstance(args, dict) else {}}
+
+    if tool is not None:
+        if not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or not tool.get("name"):
+            raise VoiceLLMMalformedError("Voice LLM returned a malformed tool request")
+        tool_args = tool.get("args")
+        if tool_args is None:
+            tool = {"name": tool["name"], "args": {}}
+        elif not isinstance(tool_args, dict):
+            raise VoiceLLMMalformedError("Voice LLM returned malformed tool args")
+        else:
+            tool = {"name": tool["name"], "args": tool_args}
+
+    if isinstance(reply, str) and reply.strip():
+        return {"reply": reply.strip()[:4000], "tool": tool}
+    if tool is not None:
+        return {"reply": "", "tool": tool}
+    raise VoiceLLMMalformedError("Voice LLM reply is missing or empty")
+
+
+async def _post_chat_completion(messages: list[dict], *, timeout: float) -> dict:
+    """POST to the Sarvam chat completions endpoint and parse its JSON body.
+
+    Transport, HTTP and envelope problems raise SarvamServiceError and are
+    not retried. A payload that parses but is unusable raises
+    VoiceLLMMalformedError, which run_voice_llm retries once.
+    """
     if not API_KEY:
         raise SarvamConfigurationError("SARVAM_API_KEY is missing from backend/.env")
 
@@ -424,29 +513,62 @@ async def run_voice_llm(messages: list[dict], *, timeout: float = LLM_TIMEOUT_SE
             response.raise_for_status()
             result = response.json()
             content = result["choices"][0]["message"]["content"]
-            parsed = json.loads(content)
     except httpx.HTTPStatusError as exc:
         raise SarvamServiceError(f"Voice LLM returned HTTP {exc.response.status_code}") from exc
-    except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+    except httpx.HTTPError as exc:
+        # Timeouts and connection failures: never a payload problem.
+        raise SarvamServiceError(
+            f"Voice LLM request failed: {type(exc).__name__}"
+        ) from exc
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise SarvamServiceError(
             f"Voice LLM response parsing failed: {type(exc).__name__}"
         ) from exc
 
+    if not isinstance(content, str) or not content.strip():
+        raise VoiceLLMMalformedError(
+            "Voice LLM returned an empty response body",
+            raw_content=content if isinstance(content, str) else None,
+        )
+    try:
+        parsed = json.loads(content)
+    except ValueError as exc:
+        try:
+            parsed = json.loads(_strip_code_fences(content))
+        except ValueError:
+            raise VoiceLLMMalformedError(
+                "Voice LLM did not return valid JSON", raw_content=content
+            ) from exc
     if not isinstance(parsed, dict):
-        raise SarvamServiceError("Voice LLM did not return a JSON object")
+        raise VoiceLLMMalformedError(
+            "Voice LLM did not return a JSON object", raw_content=content
+        )
+    return parsed
 
-    reply = parsed.get("reply")
-    if not isinstance(reply, str) or not reply.strip():
-        raise SarvamServiceError("Voice LLM reply is missing or empty")
 
-    tool = parsed.get("tool")
-    if tool is not None:
-        if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
-            raise SarvamServiceError("Voice LLM returned a malformed tool request")
-        if not isinstance(tool.get("args", {}), dict):
-            raise SarvamServiceError("Voice LLM returned malformed tool args")
+async def run_voice_llm(messages: list[dict], *, timeout: float = LLM_TIMEOUT_SECONDS) -> dict:
+    """Ask the voice LLM for a reply/tool, tolerating its known variants.
 
-    return {"reply": reply.strip()[:4000], "tool": tool}
+    One corrective retry is made for recoverable payload problems (missing
+    reply, bare-string tool, fenced or invalid JSON). Timeouts, HTTP errors
+    and configuration problems raise immediately without a retry.
+    """
+    last_seen: str | None = None
+    try:
+        parsed = await _post_chat_completion(messages, timeout=timeout)
+        last_seen = json.dumps(parsed, ensure_ascii=False)[:2000]
+        return _normalize_voice_payload(parsed)
+    except VoiceLLMMalformedError as exc:
+        logger.warning("voice_llm_malformed_retry model=%s", VOICE_LLM_MODEL)
+        if last_seen is None:
+            last_seen = exc.raw_content
+
+    corrective_messages = list(messages)
+    if last_seen:
+        corrective_messages.append({"role": "assistant", "content": last_seen})
+    corrective_messages.append({"role": "user", "content": FORMAT_CORRECTION_NOTE})
+    parsed = await _post_chat_completion(corrective_messages, timeout=timeout)
+    return _normalize_voice_payload(parsed)
 
 
 async def synthesize_stream(text: str, language_code: str) -> AsyncIterator[bytes]:
@@ -1295,7 +1417,11 @@ async def process_turn(session_row, transcript: str, client_turn_id: str) -> dic
             llm_first = await run_voice_llm(messages)
         except (SarvamConfigurationError, SarvamServiceError) as exc:
             _mark_turn_failed(turn_id, "llm_error")
-            logger.warning("voice_turn_llm_failed turn=%s code=llm_error", turn_id)
+            logger.warning(
+                "voice_turn_llm_failed turn=%s code=llm_error type=%s",
+                turn_id,
+                type(exc).__name__,
+            )
             raise VoiceTurnError("llm_error", str(exc)[:300])
 
         final_reply = llm_first["reply"]
@@ -1375,6 +1501,16 @@ async def process_turn(session_row, transcript: str, client_turn_id: str) -> dic
                     flags.append("tool_failed")
                     final_reply = TOOL_FAILURE_REPLY
 
+        # End-of-turn guard: after the tool flow and before any language
+        # work, a still-empty reply must become something honest the user
+        # can hear instead of a silent turn or a fabricated answer.
+        if not (final_reply or "").strip():
+            flags.append("empty_reply_fallback")
+            if tool_name is not None:
+                final_reply = TOOL_FAILURE_REPLY
+            else:
+                final_reply = _empty_reply_fallback(detected_language)
+
         # Validate the reply's language against the turn's detected language
         # (not just the system prompt) and retry once in the right language.
         # Fixed safety replies are exempt: they are never rewritten.
@@ -1450,8 +1586,17 @@ async def process_turn(session_row, transcript: str, client_turn_id: str) -> dic
                 )
 
             answered_set = memory.answered_topics(connection, mission_id)
+            reply_language = memory.detect_language(final_reply)
+            duplicate_fallback = (
+                DUPLICATE_FALLBACK_EN
+                if reply_language == memory.LANGUAGE_EN
+                else None
+            )
             filtered_reply, prevented, removed = memory.filter_duplicate_questions(
-                final_reply, answered_set
+                final_reply,
+                answered_set,
+                fallback=duplicate_fallback,
+                answer_summaries=memory.answered_summaries(connection, mission_id),
             )
             if prevented:
                 final_reply = filtered_reply
@@ -1691,6 +1836,7 @@ __all__ = [
     "TOOL_FAILURE_REPLY",
     "VoiceConflictError",
     "VoiceForbiddenError",
+    "VoiceLLMMalformedError",
     "VoiceNotFoundError",
     "VoiceRateLimitError",
     "VoiceServiceError",
