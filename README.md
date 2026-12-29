@@ -19,8 +19,8 @@ through AI-assisted intelligence and **human-controlled** workflows.
 ![SQLite](https://img.shields.io/badge/SQLite-3-003B57?logo=sqlite&logoColor=white)
 ![Sarvam AI](https://img.shields.io/badge/Sarvam_AI-STT%20%2F%20LLM%20%2F%20TTS-FF8A32)
 
-![Backend tests](https://img.shields.io/badge/backend_tests-145_passed-2E7D32)
-![Frontend tests](https://img.shields.io/badge/frontend_tests-26_passed-2E7D32)
+![Backend tests](https://img.shields.io/badge/backend_tests-174_passed-2E7D32)
+![Frontend tests](https://img.shields.io/badge/frontend_tests-30_passed-2E7D32)
 ![Build](https://img.shields.io/badge/build-passing-2E7D32)
 ![Lint](https://img.shields.io/badge/lint-oxlint_exit_0-2E7D32)
 
@@ -422,8 +422,8 @@ Results verified on **2026-12-28** on this repository:
 
 | Suite | Command | Result |
 |---|---|---|
-| **Backend (145 tests)** | `.\.venv\Scripts\python.exe -m unittest discover -s backend/tests -t .` | ✅ **OK** — 145 tests, 0 failures |
-| **Frontend (26 tests)** | `cd frontend; npm test` | ✅ **26 passed** (4 test files) |
+| **Backend (174 tests)** | `.\.venv\Scripts\python.exe -m unittest discover -s backend/tests -t .` | ✅ **OK** — 174 tests, 0 failures |
+| **Frontend (30 tests)** | `cd frontend; npm test` | ✅ **30 passed** (4 test files) |
 | **Lint** | `cd frontend; npm run lint` | ✅ **exit 0** — warnings only, no errors |
 | **Production build** | `cd frontend; npm run build` | ✅ **passing** (`tsc -b && vite build`) |
 
@@ -482,7 +482,7 @@ Honest constraints of the current prototype:
 
 Realistic steps toward production readiness:
 
-- **CI pipeline** — GitHub Actions running the 145 + 26 test suites, lint, and
+- **CI pipeline** — GitHub Actions running the 174 + 30 test suites, lint, and
   build on every push
 - **Authentication & roles** — real reviewer identities, role-based approval
   authority, per-household access control
@@ -551,7 +551,7 @@ RE-STORE/
 │   │       ├── sarvam_client.py         # Sarvam LLM integration (key from .env)
 │   │       ├── document_ai.py           # consent-gated document parsing
 │   │       └── claim_verification.py    # human claim review workflow
-│   └── tests/                   # 145 tests (unit, integration, live API)
+│   └── tests/                   # 174 tests (unit, integration, live API)
 ├── frontend/
 │   └── src/
 │       ├── views/               # the 10 modules + Settings
