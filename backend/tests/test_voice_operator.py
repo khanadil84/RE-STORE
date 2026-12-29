@@ -668,6 +668,143 @@ class VoiceTurnApiTests(VoiceTestBase):
         self.assertEqual(short_id.status_code, 422)
 
 
+class VoiceTurnRecoveryTests(VoiceTestBase):
+    """Turn-level recovery for the production voice pipeline failures."""
+
+    def test_tool_variant_payload_completes_turn_without_llm_error(self):
+        # Live Sarvam shape: {"tool": "name", "args": {}} with no reply at all.
+        session = self.open_session()
+        post = AsyncMock(
+            side_effect=[
+                {"tool": "read_active_mission", "args": {}},
+                {"reply": "यह आपकी सक्रिय मिशनस्थिति है।", "tool": None},
+            ]
+        )
+
+        with patch.object(voice_service, "_post_chat_completion", post), patch.object(
+            voice_router, "stream_turn_audio", _fake_stream
+        ):
+            res = self.post_turn(
+                session["id"],
+                "नमस्ते, मेरी मिशन स्थिति बताइए",
+                "client-turn-var01",
+            )
+
+        self.assertEqual(res.status_code, 200, res.text)
+        events = self.parse_events(res)
+        self.assertEqual([e["type"] for e in events], ["meta", "audio", "done"])
+        self.assertEqual(events[0]["assistant_text"], "यह आपकी सक्रिय मिशनस्थिति है।")
+        self.assertEqual(events[0]["tool"]["name"], "read_active_mission")
+        self.assertEqual(events[0]["tool"]["status"], "executed")
+        self.assertNotIn("llm_error", events[0]["risk_flags"])
+        self.assertEqual(events[-1]["status"], "completed")
+        self.assertEqual(post.await_count, 2)
+
+        with self.raw_db() as conn:
+            turn = conn.execute(
+                "SELECT status, tool_name FROM voice_turns WHERE session_id = ?",
+                (session["id"],),
+            ).fetchone()
+        self.assertEqual(turn["status"], "completed")
+        self.assertEqual(turn["tool_name"], "read_active_mission")
+
+    def test_empty_reply_speaks_honest_fallback_and_completes(self):
+        session = self.open_session()
+        llm = AsyncMock(return_value={"reply": "", "tool": None})
+
+        with patch.object(voice_service, "run_voice_llm", llm), patch.object(
+            voice_router, "stream_turn_audio", _fake_stream
+        ):
+            res = self.post_turn(session["id"], "नमस्ते", "client-turn-empty01")
+
+        self.assertEqual(res.status_code, 200, res.text)
+        events = self.parse_events(res)
+        self.assertEqual(events[0]["assistant_text"], voice_service.REPLY_UNAVAILABLE_REPLY)
+        self.assertIn("empty_reply_fallback", events[0]["risk_flags"])
+        self.assertEqual(events[-1]["status"], "completed")
+
+        with self.raw_db() as conn:
+            turn = conn.execute(
+                "SELECT status, error FROM voice_turns WHERE session_id = ?",
+                (session["id"],),
+            ).fetchone()
+        self.assertEqual(turn["status"], "completed")
+        self.assertIsNone(turn["error"])
+
+    def test_tool_only_payload_with_failed_grounding_speaks_tool_failure(self):
+        session = self.open_session()
+        post = AsyncMock(
+            side_effect=[
+                {"tool": "read_active_mission", "args": {}},
+                SarvamServiceError("grounding down"),
+            ]
+        )
+
+        with patch.object(voice_service, "_post_chat_completion", post), patch.object(
+            voice_router, "stream_turn_audio", _fake_stream
+        ):
+            res = self.post_turn(
+                session["id"], "mera mission batao", "client-turn-var02"
+            )
+
+        self.assertEqual(res.status_code, 200, res.text)
+        events = self.parse_events(res)
+        self.assertEqual(events[0]["assistant_text"], voice_service.TOOL_FAILURE_REPLY)
+        self.assertIn("llm_fallback", events[0]["risk_flags"])
+        self.assertIn("empty_reply_fallback", events[0]["risk_flags"])
+        self.assertEqual(events[0]["tool"]["status"], "executed")
+        self.assertEqual(events[-1]["status"], "completed")
+
+    def test_english_duplicate_fallback_is_used_for_english_replies(self):
+        session = self.open_session()
+        with self.raw_db() as conn:
+            answered = voice_service.memory.mark_topics_answered(
+                conn,
+                self.mission_id,
+                "मेरा आधार कार्ड नष्ट हुआ",
+                "turn-pre",
+            )
+            conn.commit()
+        self.assertIn("damaged_documents", answered)
+
+        llm = AsyncMock(return_value={"reply": "Which documents were damaged?", "tool": None})
+
+        with patch.object(voice_service, "run_voice_llm", llm), patch.object(
+            voice_router, "stream_turn_audio", _fake_stream
+        ):
+            res = self.post_turn(
+                session["id"], "what about my documents", "client-turn-dupen01"
+            )
+
+        self.assertEqual(res.status_code, 200, res.text)
+        events = self.parse_events(res)
+        self.assertEqual(events[0]["assistant_text"], voice_service.DUPLICATE_FALLBACK_EN)
+        self.assertIn("duplicate_question_prevented", events[0]["risk_flags"])
+        self.assertEqual(events[-1]["status"], "completed")
+
+    def test_short_ack_is_not_flagged_uncertain_but_gibberish_is(self):
+        session = self.open_session()
+        llm = AsyncMock(return_value={"reply": SAFE_REPLY, "tool": None})
+
+        with patch.object(voice_service, "run_voice_llm", llm), patch.object(
+            voice_router, "stream_turn_audio", _fake_stream
+        ):
+            ack = self.post_turn(session["id"], "हाँ", "client-turn-ack01")
+            gibberish = self.post_turn(
+                session["id"],
+                "ही हस द डंब्रो। आईक बूदर हगारी में ब्रब।",
+                "client-turn-ack02",
+            )
+
+        ack_events = self.parse_events(ack)
+        self.assertNotIn("stt_uncertain", ack_events[0]["risk_flags"])
+        self.assertEqual(ack_events[-1]["status"], "completed")
+
+        gibberish_events = self.parse_events(gibberish)
+        self.assertIn("stt_uncertain", gibberish_events[0]["risk_flags"])
+        self.assertEqual(gibberish_events[-1]["status"], "completed")
+
+
 class VoiceSttWebSocketTests(VoiceTestBase):
     def _connect(self, session_id, mission_id=None):
         url = f"/api/voice/sessions/{session_id}/stt"
